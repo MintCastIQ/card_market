@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mintcastiq/checklist.schema.json",
+  "title": "MintCastIQ Checklist",
+  "type": "object",
+  "required": ["metadata", "cards"],
+
+  "properties": {
+    "metadata": {
+      "type": "object",
+      "required": [
+        "card_type",
+        "game",
+        "category",
+        "checklist_source",
+        "ai_model",
+        "ai_version",
+        "ingested_at"
+      ],
+      "properties": {
+        "card_type": {
+          "type": "string",
+          "enum": ["Sports", "TCG", "Other"]
+        },
+        "game": { "type": "string" },
+        "category": { "type": "string" },
+        "checklist_source": { "type": "string" },
+        "ai_model": { "type": "string" },
+        "ai_version": { "type": "string" },
+        "ingested_at": { "type": "string", "format": "date-time" },
+
+        "year": { "type": ["integer", "null"] },
+        "manufacturer": { "type": ["string", "null"] },
+        "manufacturer_set": { "type": ["string", "null"] },
+        "subset": { "type": ["string", "null"] },
+
+        "set_name": { "type": ["string", "null"] }
+      }
+    },
+
+    "cards": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["card_number", "card_name"],
+        "properties": {
+          "card_number": { "type": "string" },
+          "card_name": { "type": "string" },
+
+          "team": { "type": ["string", "null"] },
+          "position": { "type": ["string", "null"] },
+          "rookie_card": { "type": "boolean" },
+          "rarity": { "type": ["string", "null"] },
+          "language": { "type": ["string", "null"] },
+
+          "variants": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["variant_name"],
+              "properties": {
+                "variant_name": { "type": "string" },
+                "serial_numbered": { "type": "boolean" },
+                "serial_max": { "type": ["integer", "null"] },
+                "print_run": { "type": ["integer", "null"] },
+                "exclusive_to": { "type": ["string", "null"] }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
