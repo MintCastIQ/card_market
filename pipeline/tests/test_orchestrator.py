@@ -1,32 +1,18 @@
-# test_orchestrator.py
-import glob
-import pytest
-
-
-def test_orchestrator(orchestrator):
-    # Load a real checklist file
+def test_orchestrator_runs_full_pipeline_and_preserves_metadata(
+    orchestrator, sample_metadata
+):
     with open("pipeline/tests/data/2025_panini_select_baseball.txt", encoding="utf-8") as f:
         raw = f.read()
 
-    # Run the full pipeline
-    result = orchestrator.run(raw)
+    result = orchestrator.run(raw, metadata=sample_metadata)
 
-    # Orchestrator must return a dict with metadata + cards
     assert isinstance(result, dict)
+    assert result["metadata"] == sample_metadata.to_dict()
+    assert "subset" not in result["metadata"]
 
-    # Metadata must exist (taken from chunk 0)
-    assert "metadata" in result
-    assert isinstance(result["metadata"], dict)
-
-    # Cards must exist (produced by transformer)
-    assert "cards" in result
     assert isinstance(result["cards"], list)
     assert len(result["cards"]) > 0
 
-    # Validate card objects
-    for card in result["cards"]:
-        assert hasattr(card, "number")
-        assert hasattr(card, "player")
-        assert card.number is not None
-        assert isinstance(card.player, str)
-        assert len(card.player) > 0
+    subsets_found = {card["subset"] for card in result["cards"]}
+    assert "Base" in subsets_found
+    assert "Stars of MLB" in subsets_found

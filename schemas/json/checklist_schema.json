@@ -1,9 +1,10 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://mintcastiq/checklist.schema.json",
+  "$schema": "https://json-schema.org",
+  "$id": "https://mintcastiq/checklist_schema.json",
   "title": "MintCastIQ Checklist",
   "type": "object",
   "required": ["metadata", "cards"],
+  "additionalProperties": false,
 
   "properties": {
     "metadata": {
@@ -17,6 +18,7 @@
         "ai_version",
         "ingested_at"
       ],
+      "additionalProperties": false,
       "properties": {
         "card_type": {
           "type": "string",
@@ -31,10 +33,7 @@
 
         "year": { "type": ["integer", "null"] },
         "manufacturer": { "type": ["string", "null"] },
-        "manufacturer_set": { "type": ["string", "null"] },
-        "subset": { "type": ["string", "null"] },
-
-        "set_name": { "type": ["string", "null"] }
+        "manufacturer_set": { "type": ["string", "null"] }
       }
     },
 
@@ -43,9 +42,11 @@
       "items": {
         "type": "object",
         "required": ["card_number", "card_name"],
+        "additionalProperties": false,
         "properties": {
           "card_number": { "type": "string" },
           "card_name": { "type": "string" },
+          "subset": { "type": ["string", "null"] },
 
           "team": { "type": ["string", "null"] },
           "position": { "type": ["string", "null"] },
@@ -58,6 +59,7 @@
             "items": {
               "type": "object",
               "required": ["variant_name"],
+              "additionalProperties": false,
               "properties": {
                 "variant_name": { "type": "string" },
                 "serial_numbered": { "type": "boolean" },

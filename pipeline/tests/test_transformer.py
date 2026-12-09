@@ -1,36 +1,30 @@
-# test_transformer.py
-import glob
-import pytest
+import json
 
 
-def test_transformer(preprocessor, chunker, transformer):
-    # Load a real checklist file
-    with open("pipeline/tests/data/2025_panini_select_baseball.txt", encoding="utf-8") as f:
-        raw = f.read()
+def test_transformer_derives_subset_per_card_with_metadata_context(
+    transformer, fake_llm, sample_metadata
+):
+    sample_normalized_chunk = (
+        "Base\n"
+        "1 Christian Moore - Los Angeles Angels RC\n"
+        "Stars of MLB\n"
+        "SMLB-1 Shohei Ohtani - Los Angeles Dodgers\n"
+    )
 
-    # Step 1: Chunk raw text
-    chunks = chunker.chunk_raw_text(raw)
-    assert len(chunks) > 0
+    cards = transformer.transform_chunk(
+        sample_normalized_chunk, metadata=sample_metadata
+    )
 
-    # Step 2: Preprocess each chunk (normalization only)
-    normalized_chunks = [
-        preprocessor.preprocess_chunk(c)["normalized_text"]
-        for c in chunks
-    ]
+    # Verify immutable metadata was passed as context
+    call_payload = json.loads(fake_llm.calls[-1]["input_text"])
+    assert call_payload["metadata"] == sample_metadata.to_dict()
+    assert "normalized_chunk" in call_payload
 
-    # Step 3: Transform each normalized chunk
-    all_cards = []
-    for nc in normalized_chunks:
-        cards = transformer.transform_chunk(nc)
-        all_cards.extend(cards)
+    # Verify parsed cards carry chunk-derived subsets
+    assert len(cards) == 2
+    assert cards[0].card_number == "1"
+    assert cards[0].subset == "Base"
+    assert cards[0].rookie_card is True
 
-    # Step 4: Validate card objects
-    assert isinstance(all_cards, list)
-    assert len(all_cards) > 0
-
-    for card in all_cards:
-        assert hasattr(card, "number")
-        assert hasattr(card, "player")
-        assert card.number is not None
-        assert isinstance(card.player, str)
-        assert len(card.player) > 0
+    assert cards[1].card_number == "SMLB-1"
+    assert cards[1].subset == "Stars of MLB"

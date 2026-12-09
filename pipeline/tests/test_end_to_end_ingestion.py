@@ -1,37 +1,47 @@
-def test_end_to_end_ingestion(orchestrator):
-    # Load a real checklist file
-    with open("pipeline/tests/data/2025_panini_football.txt", encoding="utf-8") as f:
+import json
+import jsonschema
+import pytest
+
+from pipeline.universe.preprocessor import ChecklistPreprocessor
+from pipeline.universe.transformer import ChunkTransformer
+from pipeline.universe.orchestrator import IngestionOrchestrator
+
+
+def test_end_to_end_ingestion_validates_against_checklist_schema(
+    orchestrator, sample_metadata
+):
+    with open("schemas/json/checklist_schema.json", encoding="utf-8") as sf:
+        schema = json.load(sf)
+
+    with open("pipeline/tests/data/2025_panini_select_baseball.txt", encoding="utf-8") as f:
         raw = f.read()
 
-    # Run the full ingestion pipeline
-    result = orchestrator.run(raw)
+    result = orchestrator.run(raw, metadata=sample_metadata)
 
-    # Validate top-level structure
-    assert isinstance(result, dict)
-    assert "metadata" in result
-    assert "cards" in result
-
-    # Validate metadata
-    metadata = result["metadata"]
-    assert isinstance(metadata, dict)
-    assert "year" in metadata
-    assert metadata["year"] is not None
-
-    # Validate cards
-    cards = result["cards"]
-    assert isinstance(cards, list)
-    assert len(cards) > 0
-
-    # Validate card objects
-    for card in cards:
-        assert hasattr(card, "number")
-        assert hasattr(card, "player")
-        assert card.number is not None
-        assert isinstance(card.player, str)
-        assert len(card.player) > 0
-
-    # Validate JSON‑serializability (critical for out.json)
-    import json
+    # Confirm 100% JSON-serializable and strictly valid against checklist_schema.json
     serialized = json.dumps(result)
-    assert isinstance(serialized, str)
-    assert len(serialized) > 0
+    parsed = json.loads(serialized)
+    jsonschema.validate(instance=parsed, schema=schema)
+
+
+@pytest.mark.integration
+def test_end_to_end_live_openwebui(live_llm, chunker, sample_metadata):
+    """Run with: pytest -m integration"""
+    with open("schemas/json/checklist_schema.json", encoding="utf-8") as sf:
+        schema = json.load(sf)
+
+    with open("pipeline/tests/data/2025_panini_select_baseball.txt", encoding="utf-8") as f:
+        raw = f.read()
+
+    live_orchestrator = IngestionOrchestrator(
+        preprocessor=ChecklistPreprocessor(
+            live_llm, model_name="mintcastiq-checklist-preprocess"
+        ),
+        chunker=chunker,
+        transformer=ChunkTransformer(
+            live_llm, model_name="mintcastiq-checklist-parse"
+        ),
+    )
+
+    result = live_orchestrator.run(raw, metadata=sample_metadata)
+    jsonschema.validate(instance=result, schema=schema)

@@ -1,174 +1,64 @@
-# /srv/card-market/pipeline/universe/preprocessor.py
+import json
 from typing import Any, Dict, List
 from pipeline.universe.chunker import ChecklistChunker
-from pipeline.universe.models import (
-    Metadata,
-    CardRow,
-    SubsetDefinition,
-    PreprocessedChecklist,
-)
 from pipeline.universe.llm_client import LLMClient
-from pipeline.ai_processing.prompts import PREPROCESSING_PROMPT
+from pipeline.universe.models import Metadata
 
 
 class ChecklistPreprocessor:
     """
-    Handles AI-based preprocessing of raw checklist text into structured JSON.
-    Uses Qwen2.5-14B-Instruct by default.
+    Sends raw checklist chunks + immutable Metadata context to Open WebUI's
+    `mintcastiq-checklist-preprocess` model and merges normalized text in Python.
     """
 
-    def __init__(self, llm_client: LLMClient) -> None:
+    def __init__(
+        self,
+        llm_client: LLMClient,
+        model_name: str = "mintcastiq-checklist-preprocess",
+    ) -> None:
         self.llm_client = llm_client
+        self.model_name = model_name
         self.chunker = ChecklistChunker()
-        self.preprocessor_prompt = PREPROCESSING_PROMPT
 
-    def preprocess_chunk(self, chunk: str) -> dict:
-        """
-        Preprocess a single raw text chunk.
-        Produces a JSON object with:
-        - metadata (only populated for header chunks)
-        - normalized_text (cleaned chunk text)
-        """
-
-        # Normalize whitespace, strip weird characters, etc.
-        normalized = self._normalize_text(chunk)
-
-        # Detect metadata ONLY if this chunk contains the header
-        metadata = {}
-        if self._looks_like_header(chunk):
-            metadata = self._extract_metadata_from_header(chunk)
-
-        return {
-            "metadata": metadata,
-            "normalized_text": normalized
-        }
-
-
-
-    def preprocess_raw_text(self, raw: str) -> dict:
-        # 1. Chunk raw text BEFORE sending to LLM
-        raw_chunks = self.chunker.chunk_raw_text(raw)
-
-        preprocessed_chunks = []
-
-        for chunk in raw_chunks:
-            result = self.llm_client.run_prompt(
-                prompt=self.preprocessor_prompt,
-                input_text=chunk,
-                json_mode=True,
-            )
-            preprocessed_chunks.append(result)
-
-        # 2. Merge all preprocessed chunks into one structure
-        return self.merge_preprocessed_chunks(preprocessed_chunks)
-
-    def _normalize_text(self, text: str) -> str:
-        # Example normalization — match your existing logic
-        return (
-            text.replace("\r", "")
-                .strip()
-        )
-
-
-    def merge_preprocessed_chunks(self, chunks):
-        merged = {
-            "metadata": chunks[0]["metadata"],   # take metadata ONLY from first chunk
-            "normalized_text": ""
-        }
-
-        for chunk in chunks:
-            merged["normalized_text"] += chunk["normalized_text"] + "\n"
-
-        return merged
-
-
-
-    def _parse_preprocessed_json(self, data: Dict[str, Any]) -> PreprocessedChecklist:
-        """
-        Internal helper to convert raw JSON dict into PreprocessedChecklist.
-        Expected JSON structure:
-        {
-          "metadata": {
-            "year": 2025,
-            "manufacturer": "...",
-            "set_name": "...",
-            "game": "...",
-            "card_type": "..."
-          },
-          "subsets": [
+    def preprocess_chunk(self, chunk: str, metadata: Metadata) -> Dict[str, Any]:
+        payload = json.dumps(
             {
-              "subset_name": "...",
-              "parallel_list": ["Silver", "Gold"],
-              "card_rows": [
-                {
-                  "row_index": 1,
-                  "raw": "1 Player A, Team A",
-                  "subset_name": "...",
-                  "parallel_list": [...]
-                },
-                ...
-              ]
+                "metadata": metadata.to_dict(),
+                "raw_chunk": chunk,
             },
-            ...
-          ]
-        }
-        """
-        meta_raw = data.get("metadata", {}) or {}
-        metadata = Metadata(
-            year=meta_raw.get("year"),
-            manufacturer=meta_raw.get("manufacturer"),
-            set_name=meta_raw.get("set_name"),
-            game=meta_raw.get("game"),
-            card_type=meta_raw.get("card_type"),
+            ensure_ascii=False,
         )
 
-        subsets_raw: List[Dict[str, Any]] = data.get("subsets", []) or []
-        subsets: List[SubsetDefinition] = []
+        response = self.llm_client.run_prompt(
+            input_text=payload,
+            prompt=None,  # Uses Open WebUI Workspace model's saved system prompt
+            json_mode=True,
+            model=self.model_name,
+        )
 
-        for subset in subsets_raw:
-            subset_name = subset.get("subset_name", "")
-            parallel_list = subset.get("parallel_list", []) or []
-            card_rows_raw = subset.get("card_rows", []) or []
+        if isinstance(response, dict):
+            normalized = response.get("normalized_text", "")
+        else:
+            normalized = str(response)
 
-            card_rows: List[CardRow] = []
-            for row in card_rows_raw:
-                card_rows.append(
-                    CardRow(
-                        row_index=row.get("row_index", 0),
-                        raw=row.get("raw", ""),
-                        subset_name=row.get("subset_name"),
-                        parallel_list=row.get("parallel_list"),
-                    )
-                )
+        return {"normalized_text": normalized.strip()}
 
-            subsets.append(
-                SubsetDefinition(
-                    subset_name=subset_name,
-                    parallel_list=parallel_list,
-                    card_rows=card_rows,
-                )
-            )
-
-        return PreprocessedChecklist(metadata=metadata, subsets=subsets)
-
-    def _looks_like_header(self, chunk: str) -> bool:
-        return "Panini" in chunk or "Topps" in chunk or "Checklist" in chunk
-
-    def _extract_metadata_from_header(self, chunk: str) -> dict:
-        # Example — match your existing metadata logic
+    def merge_preprocessed_chunks(
+        self,
+        chunks: List[Dict[str, Any]],
+        metadata: Metadata,
+    ) -> Dict[str, Any]:
+        lines = [
+            c["normalized_text"].strip()
+            for c in chunks
+            if c.get("normalized_text", "").strip()
+        ]
         return {
-            "year": self._extract_year(chunk),
-            "manufacturer": self._extract_manufacturer(chunk),
-            "set_name": self._extract_set_name(chunk)
-    }
+            "metadata": metadata.to_dict(),
+            "normalized_text": "\n".join(lines),
+        }
 
-    def _extract_year(self, chunk: str) -> int:
-        return 2025
-
-    def _extract_manufacturer(self, chunk: str) -> str:
-        # Example implementation — replace with actual logic
-        return "Panini"
-
-    def _extract_set_name(self, chunk: str) -> str:
-        # Example implementation — replace with actual logic
-        return "2025 Panini Select"
+    def preprocess_raw_text(self, raw: str, metadata: Metadata) -> Dict[str, Any]:
+        raw_chunks = self.chunker.chunk_raw_text(raw)
+        processed = [self.preprocess_chunk(c, metadata=metadata) for c in raw_chunks]
+        return self.merge_preprocessed_chunks(processed, metadata=metadata)

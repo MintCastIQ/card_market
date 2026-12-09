@@ -1,18 +1,24 @@
-# test_chunker.py
 import glob
 import pytest
 
 
-@pytest.mark.parametrize("filename", sorted(glob.glob("pipeline/tests/data/2025_panini_select_baseball.txt")))
-def test_chunker_real_files(preprocessor, chunker, filename):
+@pytest.mark.parametrize(
+    "filename",
+    sorted(glob.glob("pipeline/tests/data/*.txt")),
+)
+def test_chunker_respects_token_limit_and_line_boundaries(chunker, filename):
     with open(filename, encoding="utf-8") as source:
         raw = source.read()
-
-    preprocessed = preprocessor.preprocess_raw_text(raw)
-
-    assert preprocessed["metadata"]["year"] is not None
 
     chunks = chunker.chunk_raw_text(raw)
 
     assert len(chunks) >= 1
-    
+    for chunk in chunks:
+        assert isinstance(chunk, str)
+        assert len(chunk.strip()) > 0
+        assert chunker.count_tokens(chunk) <= chunker.max_tokens
+
+    rejoined_lines = "\n".join(chunks).splitlines()
+    expected_lines = [line for line in raw.splitlines() if line.strip()]
+    assert rejoined_lines == expected_lines
+

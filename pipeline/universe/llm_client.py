@@ -1,136 +1,77 @@
-# llm_client.py
-# Real LM Studio client with dynamic model switching
-# Uses your actual installed models.
-
 import json
+import os
+from typing import Any, Dict, List, Optional
 import requests
-from typing import Any, Dict, Optional
 
 
 class LLMClient:
     """
-    Real LM Studio client for MintCastIQ.
-
-    Supports:
-      - qwen2.5-14b-instruct-q4_k_m        (parsing / preprocessing)
-      - llama-3.1-supernova-lite-14b-q4_k_m (reasoning / fallback)
-      - deepseek-coder-v2-lite-16b-q4_k_m  (SQL / transform)
-      - internvl-38b-q4_k_m                (vision, when you wire it in)
+    Open WebUI API client for MintCastIQ.
+    Calls Open WebUI's OpenAI-compatible /api/chat/completions endpoint so each
+    domain-specific Workspace model applies its own saved system prompt,
+    Knowledge collections, and inference parameters.
     """
 
     def __init__(
         self,
-        base_url: str = "http://192.168.1.70:1234",
-        default_model: str = "qwen2.5-14b-instruct-q4_k_m",
-        timeout: int = 120,
+        base_url: Optional[str] = None,
+        api_key: Optional[str] = None,
+        default_model: str = "mintcastiq-checklist-preprocess",
+        timeout: int = 180,
     ) -> None:
-        self.base_url = base_url.rstrip("/")
+        resolved_url = base_url or os.getenv(
+            "OPENWEBUI_BASE_URL", "http://192.168.1"
+        )
+        self.base_url = resolved_url.rstrip("/")
+        self.api_key = (
+            api_key if api_key is not None else os.getenv("OPENWEBUI_API_KEY", "")
+        )
         self.model = default_model
         self.timeout = timeout
-
-    # ---------- Model switching ----------
 
     def set_model(self, model_name: str) -> None:
         self.model = model_name
 
-    # ---------- Text completion ----------
+    def _headers(self) -> Dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
+
+    @staticmethod
+    def _strip_code_fences(text: str) -> str:
+        cleaned = text.strip()
+        if cleaned.startswith("```"):
+            lines = cleaned.splitlines()
+            if lines[0].startswith("```"):
+                lines = lines[1:]
+            if lines and lines[-1].strip() == "```":
+                lines = lines[:-1]
+            cleaned = "\n".join(lines).strip()
+        return cleaned
 
     def run_prompt(
         self,
-        prompt: str,
         input_text: str,
-        json_mode: bool = False,
+        prompt: Optional[str] = None,
+        json_mode: bool = True,
+        model: Optional[str] = None,
     ) -> Any:
         """
-        Run a text-only prompt against the active model.
-        If json_mode=True, expects the model to return valid JSON.
+        Send a request to an Open WebUI Workspace model.
+        When `prompt` is None, only the `user` message is sent so Open WebUI's
+        saved Workspace system prompt governs the model without override.
         """
+        active_model = model or self.model
+        messages: List[Dict[str, str]] = []
+
+        if prompt:
+            messages.append({"role": "system", "content": prompt})
+        messages.append({"role": "user", "content": input_text})
+
         payload: Dict[str, Any] = {
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": prompt},
-                {"role": "user", "content": input_text},
-            ],
-            "temperature": 0.0,
-            "max_tokens": 4096,
-        }
-
-        if json_mode:
-            payload["response_format"] = {"type": "text"}
-
-        resp = requests.post(
-            f"{self.base_url}/chat/completions",
-            json=payload,
-            timeout=self.timeout,
-        )
-        print("DEBUG RAW RESPONSE:", resp.text)   # <--- add this
-        resp.raise_for_status()
-        data = resp.json()
-
-        content = resp.json()["choices"][0]["message"]["content"].strip()
-
-        # Strip markdown fences
-        if content.startswith("```"):
-            parts = content.split("```")
-            content = parts[1].strip()
-
-        # Parse JSON
-        try:
-            data = json.loads(content)
-        except Exception:
-            # fallback: treat entire content as normalized text
-            data = {
-                "metadata": {
-                    "year": "",
-                    "manufacturer": "",
-                    "set": "",
-                    "game": "",
-                    "type": ""
-                },
-                "normalized_text": content
-            }
-
-        # Guarantee metadata exists
-        if "metadata" not in data:
-            data["metadata"] = {
-                "year": "",
-                "manufacturer": "",
-                "set": "",
-                "game": "",
-                "type": ""
-            }
-
-        # Guarantee normalized_text exists
-        if "normalized_text" not in data:
-            data["normalized_text"] = ""
-
-        return data
-
-
-    # ---------- Vision completion (for InternVL later) ----------
-
-    def run_vision_prompt(
-        self,
-        prompt: str,
-        image_b64: str,
-        json_mode: bool = False,
-    ) -> Any:
-        """
-        Vision prompt using a multimodal model like internvl-38b-q4_k_m.
-        image_b64 should be a base64-encoded image string.
-        """
-        payload: Dict[str, Any] = {
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": prompt},
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": prompt},
-                        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{image_b64}"}},
-                    ],
-                },
-            ],
+            "model": active_model,
+            "messages": messages,
             "temperature": 0.0,
             "max_tokens": 4096,
         }
@@ -140,15 +81,67 @@ class LLMClient:
 
         resp = requests.post(
             f"{self.base_url}/chat/completions",
+            headers=self._headers(),
             json=payload,
             timeout=self.timeout,
         )
         resp.raise_for_status()
-        data = resp.json()
 
-        content = data["choices"][0]["message"]["content"]
+        content = resp.json()["choices"][0]["message"]["content"]
+        cleaned = self._strip_code_fences(content)
 
         if json_mode:
-            return json.loads(content)
+            return json.loads(cleaned)
+        return cleaned
 
-        return content
+    def run_vision_prompt(
+        self,
+        image_b64: str,
+        user_text: str = "Extract card details from this scan.",
+        prompt: Optional[str] = None,
+        json_mode: bool = True,
+        model: Optional[str] = None,
+    ) -> Any:
+        active_model = model or self.model
+        messages: List[Dict[str, Any]] = []
+
+        if prompt:
+            messages.append({"role": "system", "content": prompt})
+
+        messages.append(
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": user_text},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:image/png;base64,{image_b64}"},
+                    },
+                ],
+            }
+        )
+
+        payload: Dict[str, Any] = {
+            "model": active_model,
+            "messages": messages,
+            "temperature": 0.0,
+            "max_tokens": 4096,
+        }
+
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+
+        resp = requests.post(
+            f"{self.base_url}/chat/completions",
+            headers=self._headers(),
+            json=payload,
+            timeout=self.timeout,
+        )
+        resp.raise_for_status()
+
+        content = resp.json()["choices"][0]["message"]["content"]
+        cleaned = self._strip_code_fences(content)
+
+        if json_mode:
+            return json.loads(cleaned)
+        return cleaned
