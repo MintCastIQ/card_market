@@ -127,3 +127,21 @@ CREATE TABLE card_tags (
     tag_id INTEGER REFERENCES tags(id) ON DELETE CASCADE,
     PRIMARY KEY (card_id, tag_id)
 );
+
+-- ===========================
+-- SET-LEVEL PARALLELS
+-- ===========================
+CREATE TABLE public.set_parallels (
+    id SERIAL PRIMARY KEY,
+    set_id INTEGER NOT NULL REFERENCES public.sets(id) ON DELETE CASCADE,
+    parallel_name TEXT NOT NULL,          -- e.g., "Green Flash Prizms", "Gold /50", "Black 1/1"
+    serial_numbered BOOLEAN DEFAULT FALSE,
+    serial_max INTEGER,                   -- 50 for Gold /50, 1 for 1/1
+    print_run INTEGER,
+    exclusive_to TEXT,                    -- hobby, retail, blaster, etc.
+    created_at TIMESTAMP DEFAULT NOW(),
+    updated_at TIMESTAMP DEFAULT NOW(),
+    UNIQUE (set_id, parallel_name)
+);
+
+CREATE INDEX idx_set_parallels_set_id ON public.set_parallels(set_id);

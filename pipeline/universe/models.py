@@ -1,43 +1,39 @@
 from dataclasses import dataclass, field, asdict
-from typing import Any, Dict, List, Optional
+from typing import Any
 
-
-# ---------- Immutable release-level metadata ----------
 
 @dataclass(frozen=True)
 class Metadata:
-    card_type: str  # "Sports" | "TCG" | "Other"
-    game: str  # e.g., "Baseball", "Pokemon"
-    category: str  # e.g., "Base", "Insert", "Promo", "Special"
+    card_type: str
+    game: str
+    category: str
     checklist_source: str
     ai_model: str
     ai_version: str
-    ingested_at: str  # ISO-8601 date-time string
-    year: Optional[int] = None
-    manufacturer: Optional[str] = None
-    manufacturer_set: Optional[str] = None
+    ingested_at: str
+    year: int | None = None
+    manufacturer: str | None = None
+    manufacturer_set: str | None = None
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
-# ---------- Variants (parallels) ----------
-
 @dataclass
-class Variant:
-    variant_name: str
+class Parallel:
+    parallel_name: str
     serial_numbered: bool = False
-    serial_max: Optional[int] = None
-    print_run: Optional[int] = None
-    exclusive_to: Optional[str] = None
+    serial_max: int | None = None
+    print_run: int | None = None
+    exclusive_to: str | None = None
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, data: Dict[str, Any]) -> "Variant":
+    def from_dict(cls, data: dict[str, Any]) -> "Parallel":
         return cls(
-            variant_name=str(data["variant_name"]),
+            parallel_name=str(data["parallel_name"]),
             serial_numbered=bool(data.get("serial_numbered", False)),
             serial_max=data.get("serial_max"),
             print_run=data.get("print_run"),
@@ -45,36 +41,34 @@ class Variant:
         )
 
 
-# ---------- Normalized card representation ----------
+@dataclass
+class SubsetInfo:
+    subset_name: str | None
+    parallels: list[Parallel] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "subset_name": self.subset_name,
+            "parallels": [p.to_dict() for p in self.parallels],
+        }
+
 
 @dataclass
 class Card:
     card_number: str
     card_name: str
-    subset: Optional[str] = None
-    team: Optional[str] = None
-    position: Optional[str] = None
+    subset: str | None = None
+    team: str | None = None
+    position: str | None = None
     rookie_card: bool = False
-    rarity: Optional[str] = None
-    language: Optional[str] = "English"
-    variants: List[Variant] = field(default_factory=list)
+    rarity: str | None = None
+    language: str | None = "English"
 
-    def to_dict(self) -> Dict[str, Any]:
-        return {
-            "card_number": self.card_number,
-            "card_name": self.card_name,
-            "subset": self.subset,
-            "team": self.team,
-            "position": self.position,
-            "rookie_card": self.rookie_card,
-            "rarity": self.rarity,
-            "language": self.language,
-            "variants": [v.to_dict() for v in self.variants],
-        }
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
 
     @classmethod
-    def from_dict(cls, data: Dict[str, Any]) -> "Card":
-        raw_variants = data.get("variants") or []
+    def from_dict(cls, data: dict[str, Any]) -> "Card":
         return cls(
             card_number=str(data["card_number"]),
             card_name=str(data["card_name"]),
@@ -84,22 +78,18 @@ class Card:
             rookie_card=bool(data.get("rookie_card", False)),
             rarity=data.get("rarity"),
             language=data.get("language", "English"),
-            variants=[
-                v if isinstance(v, Variant) else Variant.from_dict(v)
-                for v in raw_variants
-            ],
         )
 
-
-# ---------- Unified checklist artifact ----------
 
 @dataclass
 class UnifiedChecklist:
     metadata: Metadata
-    cards: List[Card] = field(default_factory=list)
+    subsets: list[SubsetInfo] = field(default_factory=list)
+    cards: list[Card] = field(default_factory=list)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "metadata": self.metadata.to_dict(),
+            "subsets": [s.to_dict() for s in self.subsets],
             "cards": [c.to_dict() for c in self.cards],
         }

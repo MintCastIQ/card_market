@@ -1,4 +1,5 @@
 import tiktoken
+from pipeline.config import CONFIG
 
 
 class ChecklistChunker:
@@ -6,8 +7,9 @@ class ChecklistChunker:
     Splits raw or normalized checklist text into token-safe chunks along
     line boundaries so no chunk exceeds `max_tokens`.
     """
+    
+    def __init__(self, max_tokens: int = CONFIG.chunk_max_tokens) -> None:
 
-    def __init__(self, max_tokens: int = 1500) -> None:
         self.enc = tiktoken.get_encoding("cl100k_base")
         self.max_tokens = max_tokens
 

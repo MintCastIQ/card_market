@@ -1,9 +1,9 @@
 {
   "$schema": "https://json-schema.org",
-  "$id": "https://mintcastiq/checklist_schema.json",
+  "$id": "https://mintcastiq/checklist.schema.json",
   "title": "MintCastIQ Checklist",
   "type": "object",
-  "required": ["metadata", "cards"],
+  "required": ["metadata", "subsets", "cards"],
   "additionalProperties": false,
 
   "properties": {
@@ -30,10 +30,36 @@
         "ai_model": { "type": "string" },
         "ai_version": { "type": "string" },
         "ingested_at": { "type": "string", "format": "date-time" },
-
         "year": { "type": ["integer", "null"] },
         "manufacturer": { "type": ["string", "null"] },
         "manufacturer_set": { "type": ["string", "null"] }
+      }
+    },
+
+    "subsets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["subset_name", "parallels"],
+        "additionalProperties": false,
+        "properties": {
+          "subset_name": { "type": ["string", "null"] },
+          "parallels": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["parallel_name"],
+              "additionalProperties": false,
+              "properties": {
+                "parallel_name": { "type": "string" },
+                "serial_numbered": { "type": "boolean" },
+                "serial_max": { "type": ["integer", "null"] },
+                "print_run": { "type": ["integer", "null"] },
+                "exclusive_to": { "type": ["string", "null"] }
+              }
+            }
+          }
+        }
       }
     },
 
@@ -47,28 +73,11 @@
           "card_number": { "type": "string" },
           "card_name": { "type": "string" },
           "subset": { "type": ["string", "null"] },
-
           "team": { "type": ["string", "null"] },
           "position": { "type": ["string", "null"] },
           "rookie_card": { "type": "boolean" },
           "rarity": { "type": ["string", "null"] },
-          "language": { "type": ["string", "null"] },
-
-          "variants": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "required": ["variant_name"],
-              "additionalProperties": false,
-              "properties": {
-                "variant_name": { "type": "string" },
-                "serial_numbered": { "type": "boolean" },
-                "serial_max": { "type": ["integer", "null"] },
-                "print_run": { "type": ["integer", "null"] },
-                "exclusive_to": { "type": ["string", "null"] }
-              }
-            }
-          }
+          "language": { "type": ["string", "null"] }
         }
       }
     }

@@ -1,5 +1,7 @@
 import json
 from typing import Any, Dict, List
+
+from pipeline.config import CONFIG
 from pipeline.universe.chunker import ChecklistChunker
 from pipeline.universe.llm_client import LLMClient
 from pipeline.universe.models import Metadata
@@ -13,10 +15,10 @@ class ChecklistPreprocessor:
 
     def __init__(
         self,
-        llm_client: LLMClient,
-        model_name: str = "mintcastiq-checklist-preprocess",
+        llm_client: LLMClient | None = None,
+        model_name: str = CONFIG.preprocess_model,
     ) -> None:
-        self.llm_client = llm_client
+        self.llm_client = llm_client or LLMClient()
         self.model_name = model_name
         self.chunker = ChecklistChunker()
 

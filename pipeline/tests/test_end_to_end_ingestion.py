@@ -1,10 +1,11 @@
 import json
+
 import jsonschema
 import pytest
 
+from pipeline.universe.orchestrator import IngestionOrchestrator
 from pipeline.universe.preprocessor import ChecklistPreprocessor
 from pipeline.universe.transformer import ChunkTransformer
-from pipeline.universe.orchestrator import IngestionOrchestrator
 
 
 def test_end_to_end_ingestion_validates_against_checklist_schema(
@@ -35,7 +36,7 @@ def test_end_to_end_live_openwebui(live_llm, chunker, sample_metadata):
 
     live_orchestrator = IngestionOrchestrator(
         preprocessor=ChecklistPreprocessor(
-            live_llm, model_name="mintcastiq-checklist-preprocess"
+            live_llm, model_name="mintcastiq-preprocessor"
         ),
         chunker=chunker,
         transformer=ChunkTransformer(

@@ -1,6 +1,6 @@
 import os
-from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 
@@ -10,6 +10,8 @@ from pipeline.universe.models import Metadata
 from pipeline.universe.orchestrator import IngestionOrchestrator
 from pipeline.universe.preprocessor import ChecklistPreprocessor
 from pipeline.universe.transformer import ChunkTransformer
+
+from pipeline.config import CONFIG
 
 
 class FakeLLMClient:
@@ -21,8 +23,8 @@ class FakeLLMClient:
     """
 
     def __init__(self) -> None:
-        self.model = "mintcastiq-checklist-preprocess"
-        self.calls: list[Dict[str, Any]] = []
+        self.model = CONFIG.preprocess_model
+        self.calls: list[dict[str, Any]] = []
 
     def set_model(self, model_name: str) -> None:
         self.model = model_name
@@ -30,10 +32,10 @@ class FakeLLMClient:
     def run_prompt(
         self,
         input_text: str,
-        prompt: Optional[str] = None,
+        prompt: str | None = None,
         json_mode: bool = True,
-        model: Optional[str] = None,
-    ) -> Dict[str, Any]:
+        model: str | None = None,
+    ) -> dict[str, Any]:
         active_model = model or self.model
         self.calls.append(
             {
@@ -44,11 +46,25 @@ class FakeLLMClient:
             }
         )
 
-        if active_model == "mintcastiq-checklist-preprocess":
+        if active_model == CONFIG.preprocess_model:
             return {"normalized_text": input_text.strip()}
 
-        # Simulate mintcastiq-checklist-parse extracting subset + cards from chunk
         return {
+            "subsets": [
+                {
+                    "subset_name": "Base",
+                    "parallels": [
+                        {
+                            "parallel_name": "Silver Prizm",
+                            "serial_numbered": False,
+                            "serial_max": None,
+                            "print_run": None,
+                            "exclusive_to": None,
+                        }
+                    ],
+                },
+                {"subset_name": "Stars of MLB", "parallels": []},
+            ],
             "cards": [
                 {
                     "card_number": "1",
@@ -59,15 +75,6 @@ class FakeLLMClient:
                     "rookie_card": True,
                     "rarity": None,
                     "language": "English",
-                    "variants": [
-                        {
-                            "variant_name": "Silver Prizm",
-                            "serial_numbered": False,
-                            "serial_max": None,
-                            "print_run": None,
-                            "exclusive_to": None,
-                        }
-                    ],
                 },
                 {
                     "card_number": "SMLB-1",
@@ -78,10 +85,11 @@ class FakeLLMClient:
                     "rookie_card": False,
                     "rarity": None,
                     "language": "English",
-                    "variants": [],
                 },
-            ]
+            ],
         }
+
+
 
 
 @pytest.fixture
@@ -92,9 +100,9 @@ def sample_metadata() -> Metadata:
         game="Baseball",
         category="Base",
         checklist_source="2025_panini_select_baseball.txt",
-        ai_model="mintcastiq-checklist-parse",
-        ai_version="1.0",
-        ingested_at=datetime(2026, 12, 8, 12, 0, 0, tzinfo=timezone.utc).isoformat(),
+        ai_model=CONFIG.parse_model,
+        ai_version=CONFIG.ai_version,
+        ingested_at=datetime(2026, 12, 8, 12, 0, 0, tzinfo=UTC).isoformat(),
         year=2025,
         manufacturer="Panini",
         manufacturer_set="Select",
@@ -106,31 +114,31 @@ def fake_llm() -> FakeLLMClient:
     return FakeLLMClient()
 
 
+
+
 @pytest.fixture
 def chunker() -> ChecklistChunker:
-    return ChecklistChunker(max_tokens=1500)
+    return ChecklistChunker(max_tokens=CONFIG.chunk_max_tokens)
+
 
 
 @pytest.fixture
 def preprocessor(fake_llm) -> ChecklistPreprocessor:
-    return ChecklistPreprocessor(fake_llm, model_name="mintcastiq-checklist-preprocess")
-
+    return ChecklistPreprocessor(fake_llm, model_name=CONFIG.preprocess_model)
 
 @pytest.fixture
 def transformer(fake_llm) -> ChunkTransformer:
-    return ChunkTransformer(fake_llm, model_name="mintcastiq-checklist-parse")
+    return ChunkTransformer(fake_llm, model_name=CONFIG.parse_model)
+
+@pytest.fixture(scope="session")
+def live_llm() -> LLMClient:
+    return LLMClient(
+        base_url=CONFIG.base_url,
+        api_key=CONFIG.api_key,
+        default_model=CONFIG.preprocess_model,
+    )
 
 
 @pytest.fixture
 def orchestrator(preprocessor, chunker, transformer) -> IngestionOrchestrator:
     return IngestionOrchestrator(preprocessor, chunker, transformer)
-
-
-@pytest.fixture(scope="session")
-def live_llm() -> LLMClient:
-    """Real Open WebUI client for @pytest.mark.integration tests."""
-    return LLMClient(
-        base_url=os.getenv("OPENWEBUI_BASE_URL", "http://192.168.1"),
-        api_key=os.getenv("OPENWEBUI_API_KEY", ""),
-        default_model="mintcastiq-checklist-preprocess",
-    )

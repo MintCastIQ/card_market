@@ -1,54 +1,125 @@
 import json
-import os
+import re
+import time
 from typing import Any, Dict, List, Optional
 import requests
+from json_repair import repair_json
+from pipeline.config import CONFIG
 
 
 class LLMClient:
     """
-    Open WebUI API client for MintCastIQ.
-    Calls Open WebUI's OpenAI-compatible /api/chat/completions endpoint so each
-    domain-specific Workspace model applies its own saved system prompt,
-    Knowledge collections, and inference parameters.
+    Resilient Open WebUI API client for MintCastIQ.
+    - Uses connection pooling (requests.Session).
+    - Defers model parameters (temperature, max_tokens, num_ctx) to Open WebUI Workspace models.
+    - Strips Qwen3 <think> blocks and markdown fences.
+    - Recovers from minor JSON syntax glitches via raw_decode + json_repair.
+    - Automatically retries transient ReadTimeouts, 5xx errors, or unparseable responses.
     """
 
     def __init__(
         self,
-        base_url: Optional[str] = None,
-        api_key: Optional[str] = None,
-        default_model: str = "mintcastiq-checklist-preprocess",
-        timeout: int = 180,
+        base_url: str = CONFIG.base_url,
+        api_key: str = CONFIG.api_key,
+        default_model: str = CONFIG.preprocess_model,
+        timeout: int = CONFIG.timeout,
+        max_retries: int = 3,
     ) -> None:
-        resolved_url = base_url or os.getenv(
-            "OPENWEBUI_BASE_URL", "http://192.168.1"
-        )
-        self.base_url = resolved_url.rstrip("/")
-        self.api_key = (
-            api_key if api_key is not None else os.getenv("OPENWEBUI_API_KEY", "")
-        )
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
         self.model = default_model
         self.timeout = timeout
+        self.max_retries = max_retries
+
+        self.session = requests.Session()
+        self.session.headers.update({"Content-Type": "application/json"})
+        if self.api_key:
+            self.session.headers.update({"Authorization": f"Bearer {self.api_key}"})
 
     def set_model(self, model_name: str) -> None:
         self.model = model_name
 
-    def _headers(self) -> Dict[str, str]:
-        headers = {"Content-Type": "application/json"}
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
-        return headers
-
     @staticmethod
-    def _strip_code_fences(text: str) -> str:
-        cleaned = text.strip()
+    def _clean_response(text: str) -> str:
+        # Remove Qwen3 <think>...</think> reasoning blocks if emitted
+        cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+
+        # Strip markdown code fences if present
         if cleaned.startswith("```"):
             lines = cleaned.splitlines()
-            if lines[0].startswith("```"):
+            if lines and lines[0].startswith("```"):
                 lines = lines[1:]
             if lines and lines[-1].strip() == "```":
                 lines = lines[:-1]
             cleaned = "\n".join(lines).strip()
+
         return cleaned
+
+    @staticmethod
+    def _parse_json_resilient(cleaned: str, model_name: str) -> Dict[str, Any]:
+        start_idx = cleaned.find("{")
+        if start_idx == -1:
+            raise ValueError(
+                f"No JSON object found in response from {model_name}: {cleaned[:200]!r}"
+            )
+
+        decoder = json.JSONDecoder()
+        try:
+            obj, _ = decoder.raw_decode(cleaned, idx=start_idx)
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            pass
+
+        # Fallback: repair minor LLM syntax slips (trailing commas, stray quotes, unclosed brackets)
+        repaired = repair_json(cleaned[start_idx:], return_objects=True)
+        if isinstance(repaired, dict) and repaired:
+            return repaired
+
+        raise ValueError(
+            f"Unrecoverable JSON from {model_name}: {cleaned[start_idx:start_idx + 300]!r}"
+        )
+
+    def _post_with_retries(self, payload: Dict[str, Any], active_model: str) -> str:
+        url = f"{self.base_url}/chat/completions"
+        last_error: Optional[Exception] = None
+
+        for attempt in range(1, self.max_retries + 1):
+            try:
+                resp = self.session.post(
+                    url,
+                    json=payload,
+                    timeout=(15, self.timeout),  # (connect_timeout, read_timeout)
+                )
+                if resp.status_code >= 500:
+                    resp.raise_for_status()
+                if resp.status_code >= 400:
+                    raise requests.HTTPError(
+                        f"{resp.status_code} Client Error from {url}: {resp.text}",
+                        response=resp,
+                    )
+
+                data = resp.json()
+                return data["choices"][0]["message"]["content"]
+
+            except (requests.ReadTimeout, requests.ConnectionError, requests.HTTPError) as err:
+                # Do not retry 4xx client errors (bad API key, wrong model ID, invalid payload)
+                if isinstance(err, requests.HTTPError) and err.response is not None:
+                    if 400 <= err.response.status_code < 500:
+                        raise
+
+                last_error = err
+                if attempt < self.max_retries:
+                    backoff = 2 ** attempt
+                    print(
+                        f"[LLMClient] Attempt {attempt}/{self.max_retries} failed for {active_model} "
+                        f"({type(err).__name__}). Retrying in {backoff}s..."
+                    )
+                    time.sleep(backoff)
+
+        raise RuntimeError(
+            f"LLMClient exhausted {self.max_retries} attempts for model '{active_model}'"
+        ) from last_error
 
     def run_prompt(
         self,
@@ -57,11 +128,6 @@ class LLMClient:
         json_mode: bool = True,
         model: Optional[str] = None,
     ) -> Any:
-        """
-        Send a request to an Open WebUI Workspace model.
-        When `prompt` is None, only the `user` message is sent so Open WebUI's
-        saved Workspace system prompt governs the model without override.
-        """
         active_model = model or self.model
         messages: List[Dict[str, str]] = []
 
@@ -69,30 +135,29 @@ class LLMClient:
             messages.append({"role": "system", "content": prompt})
         messages.append({"role": "user", "content": input_text})
 
+        # Intentionally omit temperature/max_tokens so Open WebUI Workspace model settings govern
         payload: Dict[str, Any] = {
             "model": active_model,
             "messages": messages,
-            "temperature": 0.0,
-            "max_tokens": 4096,
         }
 
-        if json_mode:
-            payload["response_format"] = {"type": "json_object"}
+        for attempt in range(1, self.max_retries + 1):
+            print(f"[LLMClient] model={active_model} | chunk_tokens={len(input_text) // 4} | chars={len(input_text)}")
+            raw_content = self._post_with_retries(payload, active_model)
+            cleaned = self._clean_response(raw_content)
 
-        resp = requests.post(
-            f"{self.base_url}/chat/completions",
-            headers=self._headers(),
-            json=payload,
-            timeout=self.timeout,
-        )
-        resp.raise_for_status()
+            if not json_mode:
+                return cleaned
 
-        content = resp.json()["choices"][0]["message"]["content"]
-        cleaned = self._strip_code_fences(content)
-
-        if json_mode:
-            return json.loads(cleaned)
-        return cleaned
+            try:
+                return self._parse_json_resilient(cleaned, active_model)
+            except ValueError as parse_err:
+                if attempt == self.max_retries:
+                    raise
+                print(
+                    f"[LLMClient] Parse retry {attempt}/{self.max_retries} for {active_model}: {parse_err}"
+                )
+                time.sleep(1)
 
     def run_vision_prompt(
         self,
@@ -124,24 +189,11 @@ class LLMClient:
         payload: Dict[str, Any] = {
             "model": active_model,
             "messages": messages,
-            "temperature": 0.0,
-            "max_tokens": 4096,
         }
+        # print(f"[LLMClient] model={active_model} | chunk_tokens={len(input_text) // 4} | chars={len(input_text)}")
+        raw_content = self._post_with_retries(payload, active_model)
+        cleaned = self._clean_response(raw_content)
 
-        if json_mode:
-            payload["response_format"] = {"type": "json_object"}
-
-        resp = requests.post(
-            f"{self.base_url}/chat/completions",
-            headers=self._headers(),
-            json=payload,
-            timeout=self.timeout,
-        )
-        resp.raise_for_status()
-
-        content = resp.json()["choices"][0]["message"]["content"]
-        cleaned = self._strip_code_fences(content)
-
-        if json_mode:
-            return json.loads(cleaned)
-        return cleaned
+        if not json_mode:
+            return cleaned
+        return self._parse_json_resilient(cleaned, active_model)
