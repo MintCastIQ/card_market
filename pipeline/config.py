@@ -27,6 +27,8 @@ class OpenWebUIConfig:
     preprocess_model: str = os.getenv("MINTCASTIQ_PREPROCESS_MODEL", "")
     parse_model: str = os.getenv("MINTCASTIQ_PARSE_MODEL", "")
     transform_model: str = os.getenv("MINTCASTIQ_TRANSFORM_MODEL", "")
+    expert_model: str = os.getenv("MINTCASTIQ_EXPERT_MODEL", "mintcastiq-checklist-expert")
+
 
 
     # Pipeline tuning

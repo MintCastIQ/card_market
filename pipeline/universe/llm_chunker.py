@@ -9,8 +9,8 @@ from pipeline.universe.models import Metadata
 
 class LLMSubsetChunker:
     """
-    Uses `mintcastiq-checklist-chunker` to detect exact (start_line, end_line)
-    subset boundaries and slices the original checklist lines deterministically.
+    Uses `mintcastiq-checklist-chunker` with window-relative 1..N line numbers
+    to detect exact subset boundaries and slice original lines deterministically.
     """
 
     def __init__(
@@ -25,28 +25,32 @@ class LLMSubsetChunker:
         )
         self.model_name = model_name
 
-    def _build_numbered_windows(self, lines: list[str]) -> list[tuple[int, int, str]]:
-        """Group 1-indexed lines into token-safe numbered windows."""
-        windows: list[tuple[int, int, str]] = []
+    def _build_windows(self, lines: list[str]) -> list[list[str]]:
+        """Group non-empty lines into token-safe windows."""
+        windows: list[list[str]] = []
         current_lines: list[str] = []
-        win_start = 1
 
-        for idx, line in enumerate(lines, start=1):
-            numbered = f"L{idx}: {line}"
-            candidate = "\n".join(current_lines + [numbered])
+        for line in lines:
+            # Measure token budget including the window-relative "N: " prefix
+            next_idx = len(current_lines) + 1
+            numbered_candidate = f"{next_idx}: {line}"
+            existing_numbered = [
+                f"{i}: {existing}" for i, existing in enumerate(current_lines, start=1)
+            ]
+            candidate_text = "\n".join(existing_numbered + [numbered_candidate])
+
             if (
-                self.token_chunker.count_tokens(candidate)
+                self.token_chunker.count_tokens(candidate_text)
                 > self.token_chunker.max_tokens
                 and current_lines
             ):
-                windows.append((win_start, idx - 1, "\n".join(current_lines)))
-                current_lines = [numbered]
-                win_start = idx
+                windows.append(current_lines)
+                current_lines = [line]
             else:
-                current_lines.append(numbered)
+                current_lines.append(line)
 
         if current_lines:
-            windows.append((win_start, len(lines), "\n".join(current_lines)))
+            windows.append(current_lines)
         return windows
 
     def split_into_subset_blocks(
@@ -56,15 +60,20 @@ class LLMSubsetChunker:
         if not lines:
             return []
 
-        windows = self._build_numbered_windows(lines)
+        windows = self._build_windows(lines)
         merged_blocks: list[tuple[str | None, str]] = []
         active_subset: str | None = None
 
-        for win_start, win_end, numbered_window in windows:
+        for window_lines in windows:
+            win_len = len(window_lines)
+            numbered_window = "\n".join(
+                f"{idx}: {line}" for idx, line in enumerate(window_lines, start=1)
+            )
             payload = json.dumps(
                 {
                     "metadata": metadata.to_dict(),
                     "active_subset_hint": active_subset,
+                    "total_lines": win_len,
                     "numbered_window": numbered_window,
                 },
                 ensure_ascii=False,
@@ -77,21 +86,21 @@ class LLMSubsetChunker:
             )
             raw_ranges = response.get("ranges", []) if isinstance(response, dict) else []
 
-            cursor = win_start
+            cursor = 1
             for rng in raw_ranges:
                 if not isinstance(rng, dict):
                     continue
                 s_name = rng.get("subset_name") or active_subset
                 try:
                     start_line = max(cursor, int(rng["start_line"]))
-                    end_line = min(win_end, int(rng["end_line"]))
+                    end_line = min(win_len, int(rng["end_line"]))
                 except (KeyError, TypeError, ValueError):
                     continue
 
                 if end_line < start_line:
                     continue
 
-                slice_text = "\n".join(lines[start_line - 1 : end_line])
+                slice_text = "\n".join(window_lines[start_line - 1 : end_line])
                 if merged_blocks and merged_blocks[-1][0] == s_name:
                     prev_name, prev_text = merged_blocks[-1]
                     merged_blocks[-1] = (prev_name, f"{prev_text}\n{slice_text}")
@@ -102,9 +111,9 @@ class LLMSubsetChunker:
                     active_subset = s_name
                 cursor = end_line + 1
 
-            # Safety net: never drop trailing lines in a window if the model stopped early
-            if cursor <= win_end:
-                tail_text = "\n".join(lines[cursor - 1 : win_end])
+            # Safety net: preserve any remaining trailing lines in this window
+            if cursor <= win_len:
+                tail_text = "\n".join(window_lines[cursor - 1 : win_len])
                 if merged_blocks and merged_blocks[-1][0] == active_subset:
                     prev_name, prev_text = merged_blocks[-1]
                     merged_blocks[-1] = (prev_name, f"{prev_text}\n{tail_text}")

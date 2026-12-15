@@ -92,7 +92,13 @@ class LLMClient:
                     timeout=(15, self.timeout),  # (connect_timeout, read_timeout)
                 )
                 if resp.status_code >= 500:
+                    print(
+                        f"[LLMClient] {resp.status_code} Server Error from {url} "
+                        f"(model={active_model}): {resp.text[:500]}",
+                        flush=True,
+                    )
                     resp.raise_for_status()
+
                 if resp.status_code >= 400:
                     raise requests.HTTPError(
                         f"{resp.status_code} Client Error from {url}: {resp.text}",

@@ -51,7 +51,7 @@ def test_db_writer_inserts_canonical_catalog_and_dedupes_by_hash(sample_metadata
 
         with psycopg.connect(CONFIG.database_url) as conn, conn.cursor() as cur:
             cur.execute(
-                    "SELECT mintcastiq_set_name FROM public.sets WHERE subset = 'Stars of MLB' AND manufacturer_set = %s",
+                    "SELECT mintcastiq_set_name FROM public.v_sets WHERE subset = 'Stars of MLB' AND manufacturer_set = %s",
                     (sample_metadata.manufacturer_set,),
                 )
             assert cur.fetchone()[0] == "2025 Panini Select Stars of MLB (Baseball)"

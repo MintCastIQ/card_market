@@ -1,12 +1,11 @@
 TRUNCATE
-    public.ai_normalization_logs,
-    public.card_tags,
-    public.variants,
-    public.cards,
-    public.set_parallels,
-    public.checklist_ingestions,
-    public.sets,
-    public.tags,
-    public.rarities,
-    public.languages
+    staging.cards,
+    staging.set_parallels,
+    staging.checklist_ingestions,
+    staging.sets,
+    staging.team_aliases,
+    staging.player_aliases,
+    staging.card_players,
+    staging.players,
+    staging.teams
 RESTART IDENTITY CASCADE;

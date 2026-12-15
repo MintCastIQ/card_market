@@ -9,11 +9,11 @@ import psycopg
 
 from pipeline.config import CONFIG
 
-_CARD_COUNT_RE = re.compile(r"^(\d+)\s+cards?$", re.IGNORECASE)
+_CARD_COUNT_RE = re.compile(r"^(\d+)\s+cards?\.?$", re.IGNORECASE)
+_ALLOWED_SCHEMAS = {"staging", "public"}
 
 
 def parse_expected_counts(checklist_path: Path) -> list[tuple[str, int]]:
-    """Extract (subset_name, expected_count) pairs from 'X cards' summary lines."""
     lines = [
         line.strip()
         for line in checklist_path.read_text(encoding="utf-8").splitlines()
@@ -35,13 +35,16 @@ def load_json_counts(json_path: Path) -> Counter[str]:
 
 
 def load_db_counts(
-    database_url: str, manufacturer_set: str | None = None
+    database_url: str,
+    manufacturer_set: str | None = None,
+    schema: str = "staging",
 ) -> dict[str, tuple[int, int]]:
-    """Return {subset_name: (set_id, card_count)} from PostgreSQL."""
-    query = """
+    if schema not in _ALLOWED_SCHEMAS:
+        raise ValueError(f"Unsupported schema: {schema!r}")
+    query = f"""
         SELECT s.id, COALESCE(s.subset, s.set_name, '<None>') AS subset_name, COUNT(c.id) AS card_count
-        FROM public.sets s
-        LEFT JOIN public.cards c ON c.set_id = s.id
+        FROM {schema}.v_sets s
+        LEFT JOIN {schema}.cards c ON c.set_id = s.id
         WHERE (%s::text IS NULL OR s.manufacturer_set = %s::text)
         GROUP BY s.id, subset_name
         ORDER BY s.id
@@ -58,8 +61,8 @@ def print_comparison_report(
     json_path: Path | None = None,
     manufacturer_set: str | None = None,
     database_url: str = CONFIG.database_url,
+    schema: str = "staging",
 ) -> None:
-    """Print side-by-side Expected vs. JSON vs. DB subset card counts."""
     expected_list = parse_expected_counts(checklist_path)
     expected_map = dict(expected_list)
 
@@ -72,9 +75,8 @@ def print_comparison_report(
     else:
         json_counts = Counter()
 
-    db_counts = load_db_counts(database_url, manufacturer_set)
+    db_counts = load_db_counts(database_url, manufacturer_set, schema=schema)
 
-    # Preserve checklist order first, then append any extra subsets found only in JSON/DB
     ordered_subsets = [name for name, _ in expected_list]
     seen = set(ordered_subsets)
     for extra in list(json_counts.keys()) + list(db_counts.keys()):
@@ -82,8 +84,9 @@ def print_comparison_report(
             ordered_subsets.append(extra)
             seen.add(extra)
 
+    db_col = f"DB({schema[:3]})"
     header = (
-        f"{'ID':>4}  {'Subset':<58} {'Expected':>8} {'JSON':>8} {'DB':>8} {'Delta':>8}"
+        f"{'ID':>4}  {'Subset':<58} {'Expected':>8} {'JSON':>8} {db_col:>8} {'Delta':>8}"
     )
     print(header)
     print("-" * len(header))
@@ -112,7 +115,7 @@ def print_comparison_report(
         f"{'':>4}  {'TOTAL':<58} {total_exp:>8} {total_json:>8} {total_db:>8} {total_db - total_exp:+8d}"
     )
     print(
-        f"\nExact matches (delta == 0): {exact_matches} / {len(expected_list)} expected subsets"
+        f"\n[{schema}] Exact matches (delta == 0): {exact_matches} / {len(expected_list)} expected subsets"
     )
 
 
@@ -127,16 +130,24 @@ def main() -> int:
     parser.add_argument(
         "--manufacturer-set", default=None, help="Optional filter on sets.manufacturer_set"
     )
+    parser.add_argument(
+        "--schema",
+        default="staging",
+        choices=["staging", "public"],
+        help="Target DB schema to audit (default: staging)",
+    )
     args = parser.parse_args()
 
     print_comparison_report(
         checklist_path=args.checklist_file,
         json_path=args.json_file,
         manufacturer_set=args.manufacturer_set,
+        schema=args.schema,
     )
     return 0
 
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
 
