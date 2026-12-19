@@ -15,12 +15,11 @@ class LineTag(Enum):
     UNNUMBERED_CARD = auto()
     REMOVE = auto()
 
-
 _CARD_COUNT_RE = re.compile(
     r"^(\d+)\s+(?:cards?|pins?|coins?|patches?|stamps?)\.?$", re.IGNORECASE
 )
 _PARALLELS_HEADER_RE = re.compile(r"^(?:parallels?|versions?):?$", re.IGNORECASE)
-_PROMO_LINE_RE = re.compile(r"^shop\s+for\s+.+\s+on\s+ebay$", re.IGNORECASE)
+_PROMO_LINE_RE = re.compile(r"\bon\s+ebay\s*$", re.IGNORECASE)
 _CATEGORY_BANNERS = {
     "base",
     "autographs",
@@ -30,11 +29,15 @@ _CATEGORY_BANNERS = {
     "variations",
 }
 
+_BUYBACK_LINE_RE = re.compile(
+    r"^(?P<yr>19\d{2}|20\d{2})\s+(?P<brand>[A-Za-z]+)\s+(?P<player>.+?)\s+Card\s+#(?P<cnum>[A-Za-z0-9-]+)\s*(?:\([^)]*\))?(?P<rest>.*)$",
+    re.IGNORECASE,
+)
 _CARD_LINE_RE = re.compile(
     r"^(?P<num>(?:[A-Z0-9]{1,8}-[A-Z0-9]{1,8}|\d+[A-Za-z]?))\s+(?P<rest>.+)$"
 )
 _NON_CARD_PREFIX_RE = re.compile(
-    r"^\d+\s*(?:/\s*\d+|:\s*\d+|per\s+(?:pack|box|case|tin|blaster|hanger|mega)|copies\s+each\b)",
+    r"^\d+\s*(?:/\s*\d+|:\s*\d+|per\s+(?:pack|box|case|tin|blaster|hanger|mega)|copies\s+each\b|tickets?\s+to\b)",
     re.IGNORECASE,
 )
 _NAME_SUFFIX_END_RE = re.compile(r"\b(?:Jr|Sr|St)\.$", re.IGNORECASE)
@@ -42,19 +45,22 @@ _EDITORIAL_NOTE_RE = re.compile(
     r"^(?!\d+\s+(?:cards?|pins?|coins?|patches?|stamps?)\.$)[A-Za-z0-9\s\-–/:'’(),]+\.$"
 )
 _BOX_NOTE_RE = re.compile(
-    r"(?:\b(?:box|packs?|case|tin|blaster|hanger|mega|fanatics|hobby|jumbo|retail|super)\s+only\b|^see\s+list|^no\s+base\b)",
+    r"(?:\b(?:box|packs?|case|tin|blaster|hanger|mega|fanatics|hobby|jumbo|retail|super)\s+only\b"
+    r"|\bexclusive\b|^all\s+cards\s+are\b|^see\s+list|^no\s+base\b)",
+    re.IGNORECASE,
+)
+_UNCOUNTED_SUBSET_RE = re.compile(
+    r"(?:\bchecklist$|\bgifts?$|\bprizes?$|\bgiveaways?$|\bredemptions?$|\bvariations?$|\bautographs?$|\brelics?$)",
     re.IGNORECASE,
 )
 _SERIAL_SUFFIX_RE = re.compile(r"\s*/\s*\d+\s*$")
 _RC_TOKEN_RE = re.compile(r"(?:\bRC\b|\(Rookie(?:\s+Card)?\))", re.IGNORECASE)
-
 
 @dataclass
 class ClassifiedLine:
     tag: LineTag
     text: str
     count_value: int | None = None
-
 
 @dataclass
 class ParsedSubsetBlock:
@@ -65,12 +71,13 @@ class ParsedSubsetBlock:
     ambiguous_lines: list[str] = field(default_factory=list)
     has_numbered_cards: bool = False
 
-
 class DeterministicChecklistParser:
     """
     Two-pass deterministic checklist parser:
       Pass 1: Classify every line into explicit LineTag tokens.
-      Pass 2: Assemble classified tokens into ParsedSubsetBlock objects.
+      Pass 2: Assemble classified tokens into ParsedSubsetBlock objects, merging
+              consecutive multi-line cards sharing a card_number (e.g. League Leaders)
+              and normalizing buyback card rows.
     """
 
     @staticmethod
@@ -79,7 +86,7 @@ class DeterministicChecklistParser:
             return False
         if _NON_CARD_PREFIX_RE.match(line):
             return False
-        return bool(_CARD_LINE_RE.match(line))
+        return bool(_BUYBACK_LINE_RE.match(line) or _CARD_LINE_RE.match(line))
 
     @classmethod
     def classify_lines(cls, raw: str) -> list[ClassifiedLine]:
@@ -87,7 +94,7 @@ class DeterministicChecklistParser:
             re.sub(r"[ \t]+", " ", html.unescape(line)).strip()
             for line in raw.splitlines()
         ]
-        # Pass 1a: Pre-filter blank lines, promos, banners, and editorial notes
+        # Pass 1a: Pre-filter blank lines, promos, banners, and editorial/exclusivity notes
         filtered: list[str] = []
         for s in raw_lines:
             if not s:
@@ -95,7 +102,7 @@ class DeterministicChecklistParser:
             low = s.lower()
             if (
                 low in _CATEGORY_BANNERS
-                or _PROMO_LINE_RE.match(s)
+                or _PROMO_LINE_RE.search(s)
                 or ("master card" in low and "list" in low)
                 or _BOX_NOTE_RE.search(s)
                 or (_EDITORIAL_NOTE_RE.match(s) and not _NAME_SUFFIX_END_RE.search(s))
@@ -103,7 +110,7 @@ class DeterministicChecklistParser:
                 continue
             filtered.append(s)
 
-        # Pass 1b: Tag remaining structural lines (check SUBSET_HEADER BEFORE CARD_LINE)
+        # Pass 1b: Tag remaining structural lines
         tagged: list[ClassifiedLine] = []
         in_parallels = False
 
@@ -117,12 +124,13 @@ class DeterministicChecklistParser:
             elif _PARALLELS_HEADER_RE.match(s):
                 in_parallels = True
                 tagged.append(ClassifiedLine(LineTag.PARALLEL_HEADER, s))
-            elif (
-                idx + 1 < len(filtered) and _CARD_COUNT_RE.match(filtered[idx + 1])
-            ) or (s.lower().endswith("checklist") and not cls._is_card_syntax(s)):
+            elif idx + 1 < len(filtered) and _CARD_COUNT_RE.match(filtered[idx + 1]) or (
+                not cls._is_card_syntax(s)
+                and "," not in s
+                and _UNCOUNTED_SUBSET_RE.search(s)
+            ):
                 in_parallels = False
                 tagged.append(ClassifiedLine(LineTag.SUBSET_HEADER, s))
-
             elif cls._is_card_syntax(s):
                 in_parallels = False
                 tagged.append(ClassifiedLine(LineTag.CARD_LINE, s))
@@ -142,6 +150,26 @@ class DeterministicChecklistParser:
     def _parse_standard_card(
         line: str, subset_name: str, fallback_num: str | None = None
     ) -> Card | None:
+        m_bb = _BUYBACK_LINE_RE.match(line)
+        if m_bb:
+            card_num = f"{m_bb.group('yr')}-{m_bb.group('cnum').strip()}"
+            player_part = m_bb.group("player").strip()
+            rest = m_bb.group("rest").strip().lstrip(",").strip()
+            team = (
+                re.sub(r"\s*[–-]\s*Checklist\s*$", "", rest, flags=re.IGNORECASE).strip()
+                or None
+            )
+            return Card(
+                card_number=card_num,
+                card_name=player_part,
+                subset=subset_name,
+                team=team,
+                position=None,
+                rookie_card=False,
+                rarity=None,
+                language="English",
+            )
+
         m = _CARD_LINE_RE.match(line)
         if m:
             card_num = m.group("num").strip()
@@ -168,12 +196,14 @@ class DeterministicChecklistParser:
             card_name = rest.strip()
             team = None
 
+        if team is not None:
+            team = (
+                re.sub(r"\s*[–-]\s*Checklist\s*$", "", team, flags=re.IGNORECASE).strip()
+                or None
+            )
+
         if not card_name:
             return None
-
-        if team is not None:
-            team = re.sub(r"\s*[–-]\s*Checklist\s*$", "", team, flags=re.IGNORECASE).strip() or None
-
 
         return Card(
             card_number=card_num,
@@ -185,6 +215,27 @@ class DeterministicChecklistParser:
             rarity=None,
             language="English",
         )
+
+    @staticmethod
+    def _append_or_merge_card(block: ParsedSubsetBlock, card: Card) -> None:
+        """
+        Merge consecutive rows sharing the exact same card_number (e.g., 3-player
+        League Leaders cards printed across 3 lines in Topps checklists) into one
+        multi-player Card record.
+        """
+        if block.cards and block.cards[-1].card_number == card.card_number:
+            prev = block.cards[-1]
+            if card.card_name not in prev.card_name.split(" / "):
+                prev.card_name = f"{prev.card_name} / {card.card_name}"
+            if card.team and prev.team and card.team != prev.team:
+                if card.team not in prev.team.split(" / "):
+                    prev.team = f"{prev.team} / {card.team}"
+            elif card.team and not prev.team:
+                prev.team = card.team
+            prev.rookie_card = prev.rookie_card or card.rookie_card
+            return
+
+        block.cards.append(card)
 
     def parse(self, raw: str) -> list[ParsedSubsetBlock]:
         tagged = self.classify_lines(raw)
@@ -233,20 +284,20 @@ class DeterministicChecklistParser:
                 current.has_numbered_cards = True
                 card = self._parse_standard_card(item.text, current.subset_name)
                 if card is not None:
-                    current.cards.append(card)
+                    self._append_or_merge_card(current, card)
                 else:
                     current.ambiguous_lines.append(item.text)
             elif item.tag == LineTag.UNNUMBERED_CARD:
-                if "," in item.text or not current.has_numbered_cards:
-                    fallback_num = str(len(current.cards) + 1)
-                    card = self._parse_standard_card(
+                fallback_num = str(len(current.cards) + 1)
+                if (
+                    ("," in item.text or not current.has_numbered_cards)
+                    and (card := self._parse_standard_card(
                         item.text, current.subset_name, fallback_num=fallback_num
-                    )
-                    if card is not None:
-                        current.cards.append(card)
+                    )) is not None
+                ):
+                    current.cards.append(card)
 
             i += 1
 
-        return blocks
-
-
+        # Drop empty uncounted banners (e.g. "75 Years Of Topps Gifts" with 0 cards)
+        return [b for b in blocks if b.cards or b.expected_count is not None]
