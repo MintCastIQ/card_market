@@ -66,3 +66,34 @@ def insert_ingestion_sql(schema: str) -> str:
         VALUES (%s, %s, %s, %s, %s, %s)
         ON CONFLICT (content_hash) WHERE content_hash IS NOT NULL DO NOTHING
     """
+
+def upsert_parallel_sql(schema: str) -> str:
+    return f"""
+        INSERT INTO {schema}.set_parallels (
+            set_id, parallel_name, serial_numbered,
+            serial_max, print_run, exclusive_to, has_explicit_card_parallels
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        ON CONFLICT (set_id, parallel_name) DO UPDATE
+            SET has_explicit_card_parallels = (
+                {schema}.set_parallels.has_explicit_card_parallels
+                OR EXCLUDED.has_explicit_card_parallels
+            ),
+            serial_numbered = (
+                {schema}.set_parallels.serial_numbered
+                OR EXCLUDED.serial_numbered
+            ),
+            serial_max = COALESCE({schema}.set_parallels.serial_max, EXCLUDED.serial_max),
+            print_run = COALESCE({schema}.set_parallels.print_run, EXCLUDED.print_run),
+            exclusive_to = COALESCE({schema}.set_parallels.exclusive_to, EXCLUDED.exclusive_to)
+        RETURNING id
+    """
+
+def upsert_card_parallel_sql(schema: str) -> str:
+    return f"""
+        INSERT INTO {schema}.card_parallels (card_id, parallel_id, serial_max)
+        VALUES (%s, %s, %s)
+        ON CONFLICT (card_id, parallel_id) DO UPDATE
+            SET serial_max = COALESCE(EXCLUDED.serial_max, {schema}.card_parallels.serial_max)
+    """
+

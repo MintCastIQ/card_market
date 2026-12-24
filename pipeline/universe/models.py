@@ -26,6 +26,8 @@ class Parallel:
     serial_max: int | None = None
     print_run: int | None = None
     exclusive_to: str | None = None
+    has_explicit_card_parallels: bool = False
+    card_entries: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -38,7 +40,12 @@ class Parallel:
             serial_max=data.get("serial_max"),
             print_run=data.get("print_run"),
             exclusive_to=data.get("exclusive_to"),
+            has_explicit_card_parallels=bool(
+                data.get("has_explicit_card_parallels", False)
+            ),
+            card_entries=list(data.get("card_entries") or []),
         )
+
 
 
 @dataclass

@@ -12,12 +12,17 @@ from pipeline.db.queries import (
     insert_card_player_sql,
     insert_card_team_sql,
     insert_ingestion_sql,
-    insert_parallel_sql,
     insert_set_sql,
     select_set_sql,
+    upsert_card_parallel_sql,
     upsert_card_sql,
+    upsert_parallel_sql,
 )
-from pipeline.db.text_normalizer import split_entity_names, strip_checklist_suffix
+from pipeline.db.text_normalizer import (
+    split_entity_names,
+    strip_checklist_suffix,
+    to_display_title_case,
+)
 
 
 class ChecklistDBWriter:
@@ -37,7 +42,7 @@ class ChecklistDBWriter:
     def build_mintcastiq_set_name(
         metadata: dict[str, Any], subset_name: str | None
     ) -> str:
-        clean_sub = strip_checklist_suffix(subset_name)
+        clean_sub = to_display_title_case(strip_checklist_suffix(subset_name))
         parts = [
             str(p)
             for p in (
@@ -50,6 +55,7 @@ class ChecklistDBWriter:
         ]
         sport_or_game = metadata.get("game") or ""
         return f"{' '.join(parts)} ({sport_or_game})"
+
 
     @classmethod
     def compute_subset_hash(
@@ -119,13 +125,14 @@ class ChecklistDBWriter:
         if row:
             return int(row[0])
 
+        display_subset = to_display_title_case(subset_name)
         cur.execute(
             insert_set_sql(schema),
             (
                 year,
                 manufacturer,
                 manufacturer_set,
-                subset_name,
+                display_subset,
                 sport,
                 game,
                 card_type,
@@ -133,6 +140,7 @@ class ChecklistDBWriter:
                 metadata.get("checklist_source"),
             ),
         )
+
         inserted = cur.fetchone()
         assert inserted is not None
         return int(inserted[0])
@@ -152,8 +160,10 @@ class ChecklistDBWriter:
         is_sports = metadata.get("card_type") == "Sports"
 
         set_ids_by_subset: dict[str | None, int] = {}
+        pending_card_parallels: list[tuple[int, list[dict[str, Any]]]] = []
+        card_ids_by_num: dict[tuple[int, str], list[int]] = {}
         resolver = EntityResolver()
-        parallels_inserted = 0
+        parallels_upserted = 0
         cards_inserted = 0
 
         with self.db.connection() as conn:
@@ -164,18 +174,26 @@ class ChecklistDBWriter:
                     set_ids_by_subset[sub_name] = set_id
 
                     for p in sub_obj.get("parallels", []):
+                        has_explicit = bool(p.get("has_explicit_card_parallels", False))
                         cur.execute(
-                            insert_parallel_sql(target),
+                            upsert_parallel_sql(target),
                             (
                                 set_id,
-                                p["parallel_name"],
+                                to_display_title_case(p["parallel_name"]) or p["parallel_name"],
                                 bool(p.get("serial_numbered", False)),
                                 p.get("serial_max"),
                                 p.get("print_run"),
                                 p.get("exclusive_to"),
+                                has_explicit,
                             ),
                         )
-                        parallels_inserted += cur.rowcount
+
+                        p_row = cur.fetchone()
+                        assert p_row is not None
+                        parallels_upserted += 1
+                        entries = p.get("card_entries") or []
+                        if has_explicit and entries:
+                            pending_card_parallels.append((int(p_row[0]), entries))
 
                 for card in cards:
                     sub_name = card.get("subset")
@@ -205,11 +223,12 @@ class ChecklistDBWriter:
                     else:
                         primary_team_id, all_team_ids = None, []
 
+                    c_num_str = str(card["card_number"])
                     cur.execute(
                         upsert_card_sql(target),
                         (
                             set_id,
-                            str(card["card_number"]),
+                            c_num_str,
                             clean_card,
                             clean_team,
                             primary_team_id,
@@ -221,6 +240,7 @@ class ChecklistDBWriter:
                     card_row = cur.fetchone()
                     assert card_row is not None
                     card_id, was_inserted = int(card_row[0]), bool(card_row[1])
+                    card_ids_by_num.setdefault((set_id, c_num_str), []).append(card_id)
                     if was_inserted:
                         cards_inserted += 1
 
@@ -245,6 +265,36 @@ class ChecklistDBWriter:
                                 cur.execute(
                                     insert_card_player_sql(target),
                                     (card_id, player_id, slot_idx, needs_review),
+                                )
+
+                if pending_card_parallels:
+                    cur.execute(
+                        f"SELECT id, set_id, card_number FROM {target}.cards WHERE set_id = ANY(%s)",
+                        (list(set_ids_by_subset.values()),),
+                    )
+                    for db_cid, db_sid, db_cnum in cur.fetchall():
+                        bucket = card_ids_by_num.setdefault(
+                            (int(db_sid), str(db_cnum)), []
+                        )
+                        if int(db_cid) not in bucket:
+                            bucket.append(int(db_cid))
+
+                    cur.execute(
+                        f"SELECT id, set_id FROM {target}.set_parallels WHERE id = ANY(%s)",
+                        ([p_id for p_id, _ in pending_card_parallels],),
+                    )
+                    par_set_lookup = {
+                        int(pid): int(sid) for pid, sid in cur.fetchall()
+                    }
+                    for parallel_id, entries in pending_card_parallels:
+                        sid = par_set_lookup[parallel_id]
+                        for entry in entries:
+                            c_num = str(entry["card_number"])
+                            s_max = entry.get("serial_max")
+                            for cid in card_ids_by_num.get((sid, c_num), []):
+                                cur.execute(
+                                    upsert_card_parallel_sql(target),
+                                    (cid, parallel_id, s_max),
                                 )
 
                 raw_source = metadata.get("checklist_source") or "unknown"
@@ -276,16 +326,17 @@ class ChecklistDBWriter:
                             self.build_mintcastiq_set_name(metadata, primary_sub_name),
                         ),
                     )
+
             conn.commit()
             resolver.log_unresolved_teams(target)
 
-            return {
-                "sets": len(set_ids_by_subset),
-                "parallels": parallels_inserted,
-                "cards": cards_inserted,
-                "teams": resolver.unique_team_count,
-                "players": resolver.unique_player_count,
-            }
+        return {
+            "sets": len(set_ids_by_subset),
+            "parallels": parallels_upserted,
+            "cards": cards_inserted,
+            "teams": resolver.unique_team_count,
+            "players": resolver.unique_player_count,
+        }
 
     def promote_to_public(
         self,
@@ -304,4 +355,3 @@ class ChecklistDBWriter:
             manufacturer_set=manufacturer_set,
             subset=subset,
         )
-
